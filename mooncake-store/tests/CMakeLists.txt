@@ -609,8 +609,13 @@ target_include_directories(etcd_ha_kv_backend_write_result_test
                            PRIVATE ../include)
 target_link_libraries(
   etcd_ha_kv_backend_write_result_test
-  PRIVATE cachelib_memory_allocator yalantinglibs::yalantinglibs glog::glog
-          gtest gtest_main pthread)
+  PRIVATE cachelib_memory_allocator
+          yalantinglibs::yalantinglibs
+          JsonCpp::JsonCpp
+          glog::glog
+          gtest
+          gtest_main
+          pthread)
 add_test(NAME etcd_ha_kv_backend_write_result_test
          COMMAND etcd_ha_kv_backend_write_result_test)
 add_ha_test(redis_ha_kv_backend_test ha/kv/redis_ha_kv_backend_test.cpp)
