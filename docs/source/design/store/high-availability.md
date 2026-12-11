@@ -102,6 +102,46 @@ The writer bounds outstanding admission with `oplog_batch_max_entries`. It batch
 
 Currently replayed records are `PUT_END`, `PUT_REVOKE`, `REMOVE`, `SEGMENT_MOUNT`, `SEGMENT_UNMOUNT`, `SEGMENT_UPDATE`, `WEIGHT_METADATA_UPSERT`, `WEIGHT_METADATA_DELETE`, `WEIGHT_LEASE_UPSERT`, `WEIGHT_LEASE_DELETE`, and `OBJECT_STORAGE_MUTATION`. `LEASE_RENEW` remains in the enum but has no replay implementation and is unsupported. `OpLogApplier` checks sequence continuity and entry validity before applying records. A gap, invalid terminal prefix, or missing required retained batch prevents catch-up from being considered complete.
 
+(oplog-compact-batch-encoding)=
+### Compact batch encoding (experimental)
+
+`oplog_batch_encoding` selects the format for new batches: `json` (default),
+`binary`, or `binary_zstd`. Every updated reader detects the format per record,
+so a history may contain both JSON and binary batches. The logical operation
+types, sequence order, producer fencing, transaction boundaries, and durable
+prefix format are unchanged. The batch inspector uses the same reader.
+
+Binary batches store payload bytes directly, replace repeated tenant names with
+batch-local dictionary indices, and derive the last sequence from the first
+sequence and entry count. Each batch has an `MCB2` envelope with flags, decoded
+body size, and an XXH32 checksum. The body uses unsigned variable-length integers
+and length-prefixed strings. `binary_zstd` tries Zstd level 1 for bodies of at
+least 1 KiB and retains compression only when it saves at least one eighth of
+the body. Compression has no state or dictionary shared across batches.
+
+Binary batches are limited to 65,536 entries, a 64 MiB decoded body, and 64 MiB
+of expanded tenant/key/payload strings. Existing 4 KiB key and 10 MiB per-payload
+limits still apply; backend request limits may be lower. Invalid lengths,
+sequence overflow, unknown flags/versions, trailing bytes, and corrupt or
+oversized compressed frames are rejected. Encoding failure prevents the batch
+transaction from being submitted; the ordered writer's existing error handling
+applies.
+
+**Enabling binary persistence is a breaking storage-format opt-in.** Upgrade all
+readers, inspectors, standbys, and electable masters before enabling it. There
+is no automatic capability negotiation with old readers. Old binaries reject
+binary batches and cannot recover through them. Changing the writer back to
+`json` only affects future records; it does not convert existing history. Do not
+roll back to an old binary while required history contains binary batches, and
+do not delete recovery keys to force rollback. A rollback plan must validate
+that the rollback binary supports every retained recovery artifact and suffix.
+
+Independently of the outer encoding, Master omits compatible metadata fields
+whose absent values restore to the same defaults: empty group/session/affinity,
+unknown data type, false hard pin, and unspecified KV-cache kind. Non-default
+values, replicas, ownership, size, and checksum presence (including a present
+zero) are retained. This does not remove or merge logical operations.
+
 ### Write acknowledgment and cache-loss semantics
 
 The normal cache write path does not synchronously wait for each OpLog entry to become durable. For example, `PutEnd` finalizes the local master metadata and attempts to enqueue a `PUT_END`; if writer admission fails, it logs a warning and still returns success. A full writer admission window can report `TASK_PENDING_LIMIT_EXCEEDED` (`-1401`) in the log. After a failover, that latest cache entry can be missing from the restored metadata because it never entered the durable prefix. This is an intentional cache-availability trade-off, not a promise of lossless replicated writes; no fixed upper bound on the number of such entries is implied.

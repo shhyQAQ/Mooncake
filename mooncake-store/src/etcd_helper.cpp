@@ -5,6 +5,8 @@
 #endif
 
 #include <glog/logging.h>
+#include <limits>
+#include <memory>
 
 namespace mooncake {
 
@@ -426,6 +428,73 @@ ErrorCode EtcdHelper::Create(const char* key, const size_t key_size,
     return ErrorCode::OK;
 }
 
+ErrorCode EtcdHelper::GetRange(std::string_view begin_key,
+                               std::string_view end_key, size_t limit,
+                               std::vector<RangeKeyValue>& kvs,
+                               EtcdRevisionId& revision_id, bool serializable) {
+    constexpr auto max_size = std::numeric_limits<int>::max();
+    if (begin_key.size() > max_size || end_key.size() > max_size ||
+        limit > max_size) {
+        return ErrorCode::INVALID_PARAMS;
+    }
+    char* err_msg = nullptr;
+    char* bytes = nullptr;
+    int size = 0;
+    GoInt64 revision = 0;
+    const int result = EtcdStoreGetRangeAsBytesWrapper(
+        const_cast<char*>(begin_key.data()), static_cast<int>(begin_key.size()),
+        const_cast<char*>(end_key.data()), static_cast<int>(end_key.size()),
+        static_cast<int>(limit), static_cast<int>(serializable), &bytes, &size,
+        &revision, &err_msg);
+    std::unique_ptr<char, decltype(&free)> owner(bytes, free);
+    std::unique_ptr<char, decltype(&free)> error_owner(err_msg, free);
+    if (result != 0) {
+        LOG(ERROR) << "etcd binary range failed: " << (err_msg ? err_msg : "");
+        return ErrorCode::ETCD_OPERATION_ERROR;
+    }
+    auto invalid = [] {
+        LOG(ERROR) << "Invalid length-delimited etcd range response";
+        return ErrorCode::INTERNAL_ERROR;
+    };
+    if (bytes == nullptr || size < 4) return invalid();
+    std::string_view remaining(bytes, size);
+    auto read_u32 = [&remaining](uint32_t& value) {
+        if (remaining.size() < 4) return false;
+        value = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            value |=
+                static_cast<uint32_t>(static_cast<unsigned char>(remaining[i]))
+                << (8 * i);
+        }
+        remaining.remove_prefix(4);
+        return true;
+    };
+    uint32_t count = 0;
+    if (!read_u32(count) || count > remaining.size() / 8 ||
+        (limit && count > limit)) {
+        return invalid();
+    }
+    std::vector<RangeKeyValue> decoded;
+    decoded.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t key_size = 0, value_size = 0;
+        if (!read_u32(key_size) || !read_u32(value_size) ||
+            static_cast<uint64_t>(key_size) + value_size > remaining.size()) {
+            return invalid();
+        }
+        RangeKeyValue kv;
+        kv.key.assign(remaining.substr(0, key_size));
+        remaining.remove_prefix(key_size);
+        kv.value.assign(remaining.substr(0, value_size));
+        remaining.remove_prefix(value_size);
+        decoded.push_back(std::move(kv));
+    }
+    if (!remaining.empty()) return invalid();
+    revision_id = static_cast<EtcdRevisionId>(revision);
+    kvs = std::move(decoded);
+    return ErrorCode::OK;
+}
+
 ErrorCode EtcdHelper::GetRangeAsJson(
     const char* start_key, const size_t start_key_size, const char* end_key,
     const size_t end_key_size, size_t limit, std::string& json,
@@ -719,6 +788,14 @@ ErrorCode EtcdHelper::TxnCompareAndPut(const std::vector<TxnCompare>& compares,
     (void)compares;
     (void)puts;
     LOG(FATAL) << "Etcd is not enabled in compilation";
+    return ErrorCode::ETCD_OPERATION_ERROR;
+}
+
+ErrorCode EtcdHelper::GetRange(std::string_view begin_key,
+                               std::string_view end_key, size_t limit,
+                               std::vector<RangeKeyValue>& kvs,
+                               EtcdRevisionId& revision_id, bool serializable) {
+    LOG(ERROR) << "Etcd is not enabled in compilation";
     return ErrorCode::ETCD_OPERATION_ERROR;
 }
 

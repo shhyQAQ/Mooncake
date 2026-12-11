@@ -479,6 +479,9 @@ DEFINE_string(snapshot_object_store_type, "",
               "Batch OpLog snapshot object store type: local or s3");
 DEFINE_int32(oplog_poll_interval_ms, 1000,
              "Batch-record standby poll interval.");
+DEFINE_string(oplog_batch_encoding, "json",
+              "Batch OpLog encoding: json, binary, binary_zstd. Upgrade all "
+              "readers before enabling binary persistence.");
 DEFINE_uint32(oplog_batch_max_entries, 1024,
               "Maximum number of committed/reserved entries in the open "
               "batch-record OpLog waiting batch.");
@@ -831,6 +834,9 @@ void InitMasterConf(const mooncake::DefaultConfig& default_config,
     default_config.GetInt32("oplog_poll_interval_ms",
                             &master_config.oplog_poll_interval_ms,
                             FLAGS_oplog_poll_interval_ms);
+    default_config.GetString("oplog_batch_encoding",
+                             &master_config.oplog_batch_encoding,
+                             FLAGS_oplog_batch_encoding);
     default_config.GetUInt32("oplog_batch_max_entries",
                              &master_config.oplog_batch_max_entries,
                              FLAGS_oplog_batch_max_entries);
@@ -1411,6 +1417,10 @@ void LoadConfigFromCmdline(mooncake::MasterConfig& master_config,
         !conf_set) {
         master_config.oplog_poll_interval_ms = FLAGS_oplog_poll_interval_ms;
     }
+    if (google::GetCommandLineFlagInfo("oplog_batch_encoding", &info) &&
+        !info.is_default) {
+        master_config.oplog_batch_encoding = FLAGS_oplog_batch_encoding;
+    }
     if ((google::GetCommandLineFlagInfo("oplog_batch_max_entries", &info) &&
          !info.is_default) ||
         !conf_set) {
@@ -1726,6 +1736,12 @@ int main(int argc, char* argv[]) {
                    << ". Only backend_type=etcd may fall back to "
                    << "etcd_endpoints";
         return 1;
+    }
+    if (master_config.oplog_batch_encoding != "json" &&
+        master_config.oplog_batch_encoding != "binary" &&
+        master_config.oplog_batch_encoding != "binary_zstd") {
+        LOG(FATAL)
+            << "oplog_batch_encoding must be json, binary or binary_zstd";
     }
     if (master_config.enable_oplog && !master_config.enable_ha) {
         LOG(FATAL) << "enable_oplog requires enable_ha=true";

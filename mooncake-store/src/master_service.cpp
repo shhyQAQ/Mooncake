@@ -825,6 +825,7 @@ MasterService::MasterService(const MasterServiceConfig& config)
           !enable_oplog_ ||
           config.weight_management_oplog_capability_confirmed),
       oplog_batch_max_entries_(config.oplog_batch_max_entries),
+      oplog_batch_encoding_(config.oplog_batch_encoding),
       restore_repair_durable_timeout_ms_(
           config.restore_repair_durable_timeout_ms),
       cluster_id_(config.cluster_id),
@@ -12973,8 +12974,7 @@ std::string MasterService::SerializeMetadataForOpLogFromReplicaDescriptors(
     payload.object_checksum = metadata.GetPart(0).checksum();
     payload.residency_affinity_id = metadata.residency_affinity_id;
     payload.kv_cache_kind = metadata.kv_cache_kind;
-    auto result = struct_pack::serialize(payload);
-    return std::string(result.begin(), result.end());
+    return std::move(payload).SerializeForOpLog();
 }
 
 ErrorCode MasterService::InitializeBatchOpLogWriter(
@@ -12988,7 +12988,13 @@ ErrorCode MasterService::InitializeBatchOpLogWriter(
         return ErrorCode::INVALID_PARAMS;
     }
 
-    auto storage = std::make_unique<OpLogBatchStorage>(cluster_id_, *backend);
+    OpLogBatchEncoding encoding;
+    if (!ParseOpLogBatchEncoding(oplog_batch_encoding_, &encoding)) {
+        LOG(ERROR) << "Invalid oplog_batch_encoding: " << oplog_batch_encoding_;
+        return ErrorCode::INVALID_PARAMS;
+    }
+    auto storage =
+        std::make_unique<OpLogBatchStorage>(cluster_id_, *backend, encoding);
     DurablePrefix durable_prefix;
     ErrorCode err = storage->InitDurablePrefix(durable_prefix);
     if (err != ErrorCode::OK) {

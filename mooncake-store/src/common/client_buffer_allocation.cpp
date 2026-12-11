@@ -7,6 +7,10 @@
 #include <cstdlib>
 #include <glog/logging.h>
 
+#ifdef USE_VRAM_SEGMENT
+#include <ylt/util/tl/expected.hpp>
+#endif
+
 #ifdef USE_CUDA
 #include <cuda_runtime.h>
 #endif

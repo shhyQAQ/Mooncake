@@ -10,6 +10,21 @@
 namespace mooncake::test {
 namespace {
 
+TEST(OpLogEncodingConfigTest, EncodingSurvivesConfigAdapters) {
+    MasterConfig master{};
+    EXPECT_EQ("json", master.oplog_batch_encoding);
+    master.oplog_batch_encoding = "binary_zstd";
+    EXPECT_EQ("binary_zstd",
+              MasterServiceSupervisorConfig(master).oplog_batch_encoding);
+    WrappedMasterServiceConfig wrapped(master, 0);
+    EXPECT_EQ("binary_zstd", wrapped.oplog_batch_encoding);
+    EXPECT_EQ("binary_zstd", MasterServiceConfig(wrapped).oplog_batch_encoding);
+    EXPECT_EQ("binary", MasterServiceConfigBuilder()
+                            .set_oplog_batch_encoding("binary")
+                            .build()
+                            .oplog_batch_encoding);
+}
+
 TEST(RedisHaConfigTest, ReplicaCountMustFitPositiveRedisInteger) {
     EXPECT_FALSE(ha::IsValidRedisReplicaCount(0));
     EXPECT_FALSE(ha::IsValidRedisReplicaCount(static_cast<size_t>(-1)));

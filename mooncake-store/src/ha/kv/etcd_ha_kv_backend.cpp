@@ -1,15 +1,6 @@
 #include "ha/kv/etcd_ha_kv_backend.h"
 
-#include <memory>
-#include <sstream>
-
 #include <glog/logging.h>
-
-#if __has_include(<jsoncpp/json/json.h>)
-#include <jsoncpp/json/json.h>
-#else
-#include <json/json.h>
-#endif
 
 #include "etcd_helper.h"
 
@@ -38,33 +29,18 @@ ErrorCode LegacyWriteError(const KvWriteResult& result, const char* operation) {
 ErrorCode ReadRange(std::string_view begin_key, std::string_view end_key,
                     size_t limit, std::vector<KvPair>& kvs, bool serializable) {
     kvs.clear();
-    std::string json;
+    std::vector<EtcdHelper::RangeKeyValue> values;
     EtcdRevisionId revision_id = 0;
-    ErrorCode err = EtcdHelper::GetRangeAsJson(
-        begin_key.data(), begin_key.size(), end_key.data(), end_key.size(),
-        limit, json, revision_id, serializable);
+    ErrorCode err = EtcdHelper::GetRange(begin_key, end_key, limit, values,
+                                         revision_id, serializable);
     if (err != ErrorCode::OK) {
         return err;
     }
 
-    Json::Value root;
-    Json::CharReaderBuilder reader;
-    std::string errors;
-    std::istringstream stream(json);
-    if (!Json::parseFromStream(reader, stream, &root, &errors) ||
-        !root.isArray()) {
-        LOG(ERROR) << "Failed to parse etcd range JSON: " << errors;
-        return ErrorCode::INTERNAL_ERROR;
-    }
-
-    kvs.reserve(root.size());
-    for (const auto& item : root) {
-        if (!item.isObject() || !item["key"].isString() ||
-            !item["value"].isString()) {
-            return ErrorCode::INTERNAL_ERROR;
-        }
+    kvs.reserve(values.size());
+    for (auto& item : values) {
         kvs.push_back(
-            {.key = item["key"].asString(), .value = item["value"].asString()});
+            {.key = std::move(item.key), .value = std::move(item.value)});
     }
     return ErrorCode::OK;
 }

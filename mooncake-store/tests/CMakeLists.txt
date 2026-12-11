@@ -661,6 +661,10 @@ add_ha_test(standby_controller_test ha/standby/standby_controller_test.cpp)
 add_ha_test(oplog_applier_test ha/oplog/oplog_applier_test.cpp)
 add_ha_test(oplog_types_test ha/oplog/oplog_types_test.cpp)
 add_ha_test(oplog_batch_codec_test ha/oplog/oplog_batch_codec_test.cpp)
+add_ha_test(oplog_binary_codec_test ha/oplog/oplog_binary_codec_test.cpp)
+add_ha_test(oplog_metadata_payload_test
+            ha/oplog/oplog_metadata_payload_test.cpp)
+target_link_libraries(oplog_binary_codec_test PRIVATE Mooncake::zstd)
 add_ha_test(oplog_batch_standby_reader_test
             ha/oplog/oplog_batch_standby_reader_test.cpp)
 add_ha_test(batch_oplog_pruning_worker_test

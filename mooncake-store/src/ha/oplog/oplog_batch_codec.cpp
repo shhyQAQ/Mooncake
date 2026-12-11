@@ -12,6 +12,7 @@
 #endif
 
 #include "common/base64.h"
+#include "ha/oplog/oplog_binary_codec.h"
 
 namespace mooncake {
 
@@ -79,7 +80,7 @@ uint32_t ComputeJsonChecksum(const Json::Value& value) {
         XXH32(stable_payload.data(), stable_payload.size(), 0));
 }
 
-Json::Value BatchRecordToJson(const OpLogBatchRecord& batch) {
+Json::Value BatchRecordPayloadToJson(const OpLogBatchRecord& batch) {
     Json::Value root(Json::arrayValue);
     root.append(static_cast<Json::UInt>(kOpLogBatchRecordSchemaVersion));
     root.append(static_cast<Json::UInt64>(batch.batch_id));
@@ -92,11 +93,9 @@ Json::Value BatchRecordToJson(const OpLogBatchRecord& batch) {
         entry_root.append(entry.tenant_id);
         entry_root.append(entry.object_key);
         entry_root.append(base64::Encode(entry.payload));
-        entries.append(entry_root);
+        entries.append(std::move(entry_root));
     }
     root.append(std::move(entries));
-    // Hash the five-field array before appending its checksum.
-    root.append(ComputeJsonChecksum(root));
     return root;
 }
 
@@ -139,6 +138,42 @@ bool JsonEntryToOpLogEntry(const Json::Value& root, uint64_t sequence_id,
 }
 
 }  // namespace
+
+bool ParseOpLogBatchEncoding(std::string_view value,
+                             OpLogBatchEncoding* encoding) {
+    if (!encoding) return false;
+    if (value == "json")
+        *encoding = OpLogBatchEncoding::Json;
+    else if (value == "binary")
+        *encoding = OpLogBatchEncoding::Binary;
+    else if (value == "binary_zstd")
+        *encoding = OpLogBatchEncoding::BinaryZstd;
+    else
+        return false;
+    return true;
+}
+
+bool EncodeOpLogBatchRecord(const OpLogBatchRecord& batch,
+                            OpLogBatchEncoding encoding, std::string* output,
+                            std::string* reason) {
+    if (reason) reason->clear();
+    if (!output) {
+        SetReason(reason, "batch output is null");
+        return false;
+    }
+    switch (encoding) {
+        case OpLogBatchEncoding::Json:
+            *output = EncodeOpLogBatchRecord(batch);
+            return true;
+        case OpLogBatchEncoding::Binary:
+        case OpLogBatchEncoding::BinaryZstd:
+            return EncodeBinaryOpLogBatch(
+                batch, encoding == OpLogBatchEncoding::BinaryZstd, output,
+                reason);
+    }
+    SetReason(reason, "unsupported batch encoding");
+    return false;
+}
 
 std::string EncodeDurablePrefix(const DurablePrefix& prefix) {
     Json::Value root;
@@ -187,11 +222,22 @@ bool DecodeDurablePrefix(const std::string& value, DurablePrefix* prefix,
 }
 
 std::string EncodeOpLogBatchRecord(const OpLogBatchRecord& batch) {
-    return WriteJson(BatchRecordToJson(batch));
+    std::string encoded = WriteJson(BatchRecordPayloadToJson(batch));
+    const auto checksum = ComputeOpLogChecksum(encoded);
+    // The checksum covers the complete five-field array, including its closing
+    // bracket. Reuse those bytes to form the six-field wire record instead of
+    // serializing all entries a second time.
+    encoded.back() = ',';
+    encoded += std::to_string(checksum);
+    encoded += ']';
+    return encoded;
 }
 
 bool DecodeOpLogBatchRecord(const std::string& value, OpLogBatchRecord* batch,
                             std::string* reason) {
+    if (value.starts_with("MCB")) {
+        return DecodeBinaryOpLogBatch(value, batch, reason);
+    }
     if (reason != nullptr) {
         reason->clear();
     }
@@ -225,6 +271,9 @@ bool DecodeOpLogBatchRecord(const std::string& value, OpLogBatchRecord* batch,
     decoded.first_seq = root[2].asUInt64();
     decoded.last_seq = root[3].asUInt64();
     decoded.checksum = root[5].asUInt();
+    // The checksum field has been saved above. Drop it in place so checksum
+    // verification does not deep-copy the entries and their Base64 payloads.
+    root.resize(5);
     const auto& encoded_entries = root[4];
     if (encoded_entries.empty() || decoded.first_seq == 0 ||
         decoded.last_seq < decoded.first_seq ||
@@ -233,11 +282,7 @@ bool DecodeOpLogBatchRecord(const std::string& value, OpLogBatchRecord* batch,
         return false;
     }
 
-    Json::Value checksum_payload(Json::arrayValue);
-    for (Json::ArrayIndex i = 0; i < 5; ++i) {
-        checksum_payload.append(root[i]);
-    }
-    const uint32_t expected = ComputeJsonChecksum(checksum_payload);
+    const uint32_t expected = ComputeJsonChecksum(root);
     if (decoded.checksum != expected) {
         SetReason(reason, "batch record checksum mismatch");
         return false;

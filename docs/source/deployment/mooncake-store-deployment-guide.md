@@ -595,6 +595,7 @@ For metadata-preserving failover, enable OpLog on every master that can be elect
 - `--oplog_prune_max_batches_per_second`: Average pruning rate limit in batch ID positions per second. Defaults to `50`; must be greater than zero when `enable_oplog_snapshot=true`. This limits ID advancement rather than deleted bytes.
 - `--oplog_poll_interval_ms`: Base polling and retry delay for the batch standby, in milliseconds.
 - `--oplog_batch_max_entries`: Maximum number of entries admitted to an ordered batch. Defaults to `1024`.
+- `--oplog_batch_encoding`: Batch encoding: `json` (default), `binary`, or `binary_zstd`. The YAML/JSON key has the same name; an explicit CLI flag takes precedence. Binary persistence is experimental and requires every reader and electable master to be upgraded first. See {ref}`compact batch encoding and rollback <oplog-compact-batch-encoding>`.
 - `--batch_oplog_retry_timeout_sec`: Maximum consecutive retryable batch-standby failure window in seconds (default `180`).
 
 For the new batch OpLog snapshot path, configure:
@@ -979,6 +980,7 @@ mooncake_master \
 | `--oplog_prune_max_batches_per_second` | `50` | Average pruning rate limit in batch ID positions per second; must be positive when batch snapshots are enabled |
 | `--oplog_poll_interval_ms` | `1000` | Base polling and retry delay for the batch standby, in milliseconds |
 | `--oplog_batch_max_entries` | `1024` | Maximum number of entries admitted to an ordered batch |
+| `--oplog_batch_encoding` | `json` | `json`, `binary`, or adaptive `binary_zstd`; upgrade all readers before enabling binary writes |
 | `--batch_oplog_retry_timeout_sec` | `180` | Maximum consecutive retryable batch-standby failure window in seconds |
 
 **Batch OpLog Snapshot**

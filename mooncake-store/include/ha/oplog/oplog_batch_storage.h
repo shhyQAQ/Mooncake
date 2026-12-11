@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ha/kv/ha_kv_backend.h"
+#include "ha/oplog/oplog_batch_codec.h"
 #include "ha/oplog/oplog_batch_types.h"
 #include "types.h"
 
@@ -12,7 +13,8 @@ namespace mooncake {
 
 class OpLogBatchStorage {
    public:
-    OpLogBatchStorage(std::string cluster_id, HaKvBackend& backend);
+    OpLogBatchStorage(std::string cluster_id, HaKvBackend& backend,
+                      OpLogBatchEncoding encoding = OpLogBatchEncoding::Json);
 
     ErrorCode InitDurablePrefix(DurablePrefix& prefix);
     ErrorCode ClaimProducerView(ViewVersionId producer_view_version);
@@ -44,6 +46,7 @@ class OpLogBatchStorage {
 
     std::string cluster_id_;
     HaKvBackend& backend_;
+    const OpLogBatchEncoding encoding_;
     bool cluster_id_valid_{false};
 };
 

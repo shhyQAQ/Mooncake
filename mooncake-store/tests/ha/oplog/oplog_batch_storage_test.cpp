@@ -210,6 +210,55 @@ uint64_t HistogramCount(const std::string& name) {
 
 }  // namespace
 
+TEST(OpLogBatchStorageTest, MixedFormatsPreserveRecoveryFencingAndRetry) {
+    FakeHaKvBackend backend;
+    DurablePrefix prefix;
+    OpLogBatchStorage reader("mixed", backend);
+    ASSERT_EQ(ErrorCode::OK, reader.InitDurablePrefix(prefix));
+    ASSERT_EQ(ErrorCode::OK, reader.ClaimProducerView(7));
+    uint64_t id = 0;
+    for (auto encoding :
+         {OpLogBatchEncoding::Json, OpLogBatchEncoding::Binary,
+          OpLogBatchEncoding::BinaryZstd, OpLogBatchEncoding::Json}) {
+        OpLogBatchStorage writer("mixed", backend, encoding);
+        auto batch = MakeBatch(++id, prefix.last_seq + 1, 64);
+        for (auto& entry : batch.entries) entry.payload.assign(2048, 'x');
+        // Persist the transaction but return an unknown outcome. Reconciliation
+        // must recognize the logical batch regardless of its encoding.
+        backend.FailNextCommittedTxn(ErrorCode::ETCD_OPERATION_ERROR);
+        ASSERT_EQ(ErrorCode::OK,
+                  writer.WriteBatchAndAdvancePrefix(batch, prefix, 7));
+        ASSERT_EQ(ErrorCode::OK,
+                  writer.WriteBatchAndAdvancePrefix(batch, prefix, 7));
+        prefix = {batch.batch_id, batch.last_seq};
+        OpLogBatchRecord restored;
+        ASSERT_EQ(ErrorCode::OK, reader.ReadBatch(id, restored));
+        ASSERT_EQ(64u, restored.entries.size());
+        EXPECT_EQ(batch.entries[0].payload, restored.entries[0].payload);
+        std::string wire;
+        ASSERT_EQ(ErrorCode::OK,
+                  backend.Get(BuildBatchRecordKey("mixed", id), wire));
+        EXPECT_EQ(encoding != OpLogBatchEncoding::Json,
+                  wire.starts_with("MCB2"));
+        if (encoding == OpLogBatchEncoding::BinaryZstd) {
+            EXPECT_EQ(1, wire[4]);
+        }
+    }
+    DurablePrefix restored_prefix;
+    ASSERT_EQ(ErrorCode::OK, reader.InitDurablePrefix(restored_prefix));
+    EXPECT_EQ(prefix, restored_prefix);
+    std::vector<OpLogBatchRecord> history;
+    ASSERT_EQ(ErrorCode::OK, reader.ReadBatchesAfter(0, 0, history));
+    ASSERT_EQ(4u, history.size());
+    ASSERT_EQ(ErrorCode::OK, reader.ClaimProducerView(8));
+    OpLogBatchStorage stale("mixed", backend, OpLogBatchEncoding::BinaryZstd);
+    EXPECT_EQ(
+        ErrorCode::ETCD_TRANSACTION_FAIL,
+        stale.WriteBatchAndAdvancePrefix(MakeBatch(5, 257, 1), prefix, 7));
+    ASSERT_EQ(ErrorCode::OK, reader.ReadDurablePrefix(restored_prefix));
+    EXPECT_EQ(prefix, restored_prefix);
+}
+
 TEST(OpLogBatchStorageTest, InitializesEmptyNamespaceAtZero) {
     FakeHaKvBackend backend;
     OpLogBatchStorage storage("clusterA", backend);
@@ -1136,6 +1185,56 @@ TEST(EtcdHaKvBackendDeleteTest, RejectsUnboundedAndReversedRanges) {
 }
 
 #ifdef STORE_USE_ETCD
+TEST(EtcdHaKvBackendTest, RealEtcdPreservesBinaryRangesAndMixedBatches) {
+    const char* endpoints = std::getenv("MOONCAKE_N10_TEST_ETCD_ENDPOINTS");
+    if (endpoints == nullptr) GTEST_SKIP() << "Requires isolated etcd";
+    ASSERT_EQ(ErrorCode::OK, EtcdHelper::ConnectToEtcdStoreClient(endpoints));
+    EtcdHaKvBackend backend;
+    const std::string cluster = "binary-range-" + std::to_string(getpid());
+    std::string payload;
+    for (int i = 0; i < 4096; ++i) payload += static_cast<char>(i);
+    const std::string binary_key = cluster + std::string("/\0\xff", 3);
+    ASSERT_EQ(ErrorCode::OK, backend.Put(binary_key, payload));
+    for (bool serializable : {false, true}) {
+        std::vector<KvPair> values;
+        const auto error =
+            serializable
+                ? backend.RangeSerializable(cluster + "/", cluster + "0", 1,
+                                            values)
+                : backend.Range(cluster + "/", cluster + "0", 1, values);
+        ASSERT_EQ(ErrorCode::OK, error);
+        ASSERT_EQ(1u, values.size());
+        EXPECT_EQ(binary_key, values[0].key);
+        EXPECT_EQ(payload, values[0].value);
+    }
+    DurablePrefix prefix;
+    OpLogBatchStorage reader(cluster, backend);
+    ASSERT_EQ(ErrorCode::OK, reader.InitDurablePrefix(prefix));
+    ASSERT_EQ(ErrorCode::OK, reader.ClaimProducerView(1));
+    uint64_t id = 0;
+    for (auto encoding : {OpLogBatchEncoding::Json, OpLogBatchEncoding::Binary,
+                          OpLogBatchEncoding::BinaryZstd}) {
+        OpLogBatchStorage writer(cluster, backend, encoding);
+        auto batch = MakeBatch(++id, prefix.last_seq + 1, 16);
+        for (auto& entry : batch.entries) entry.payload = payload;
+        ASSERT_EQ(ErrorCode::OK,
+                  writer.WriteBatchAndAdvancePrefix(batch, prefix, 1));
+        prefix = {batch.batch_id, batch.last_seq};
+    }
+    for (bool serializable : {false, true}) {
+        std::vector<OpLogBatchRecord> batches;
+        ASSERT_EQ(ErrorCode::OK,
+                  reader.ReadBatchesAfter(0, 0, batches, serializable));
+        ASSERT_EQ(3u, batches.size());
+        for (const auto& batch : batches) {
+            ASSERT_EQ(16u, batch.entries.size());
+            for (const auto& entry : batch.entries)
+                EXPECT_EQ(payload, entry.payload);
+        }
+    }
+    EXPECT_EQ(ErrorCode::OK, backend.DeleteRange(cluster + "/", cluster + "0"));
+}
+
 TEST(EtcdHaKvBackendDeleteTest, RealEtcdDeleteWhileAppending) {
     const char* endpoints = std::getenv("MOONCAKE_N10_TEST_ETCD_ENDPOINTS");
     if (endpoints == nullptr) {

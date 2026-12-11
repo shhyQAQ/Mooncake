@@ -35,6 +35,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1245,6 +1246,75 @@ func EtcdStoreGetWithPrefixWrapper(prefix *C.char, prefixSize C.int, keys **C.ch
 	*values = (*C.char)(unsafe.Pointer(valuesArray))
 	*valueSizes = (*C.int)(unsafe.Pointer(valueSizesArray))
 
+	return 0
+}
+
+// marshalStoreRange is an in-process C bridge format, not an etcd storage
+// format. All integers are uint32 little-endian: count, then key length,
+// value length, key bytes and value bytes for each row. JSON string conversion
+// replaces invalid UTF-8, so binary values must not pass through that path.
+func marshalStoreRange(resp *clientv3.GetResponse) ([]byte, error) {
+	const maxBytes = int64(1<<31 - 1) // C.int output length
+	size := int64(4)
+	for _, kv := range resp.Kvs {
+		size += 8 + int64(len(kv.Key)) + int64(len(kv.Value))
+		if size > maxBytes {
+			return nil, errors.New("etcd range exceeds C bridge size limit")
+		}
+	}
+	out := make([]byte, int(size))
+	binary.LittleEndian.PutUint32(out, uint32(len(resp.Kvs)))
+	offset := 4
+	for _, kv := range resp.Kvs {
+		binary.LittleEndian.PutUint32(out[offset:], uint32(len(kv.Key)))
+		binary.LittleEndian.PutUint32(out[offset+4:], uint32(len(kv.Value)))
+		offset += 8
+		offset += copy(out[offset:], kv.Key)
+		offset += copy(out[offset:], kv.Value)
+	}
+	return out, nil
+}
+
+//export EtcdStoreGetRangeAsBytesWrapper
+func EtcdStoreGetRangeAsBytesWrapper(startKey *C.char, startKeySize C.int, endKey *C.char, endKeySize C.int, limit C.int, serializable C.int, outBytes **C.char, outBytesSize *C.int, revisionId *C.longlong, errMsg **C.char) int {
+	cli := getStoreClient()
+	if cli == nil {
+		*errMsg = C.CString("etcd client not initialized")
+		return -1
+	}
+	if startKeySize < 0 || endKeySize < 0 || limit < 0 {
+		*errMsg = C.CString("invalid etcd range bounds")
+		return -1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	opts := []clientv3.OpOption{
+		clientv3.WithRange(C.GoStringN(endKey, endKeySize)),
+		clientv3.WithSort(clientv3.SortByKey, clientv3.SortAscend),
+	}
+	if limit > 0 {
+		opts = append(opts, clientv3.WithLimit(int64(limit)))
+	}
+	if serializable != 0 {
+		opts = append(opts, clientv3.WithSerializable())
+	}
+	resp, err := cli.Get(ctx, C.GoStringN(startKey, startKeySize), opts...)
+	if err != nil {
+		*errMsg = C.CString(err.Error())
+		return -1
+	}
+	b, err := marshalStoreRange(resp)
+	if err != nil {
+		*errMsg = C.CString(err.Error())
+		return -1
+	}
+	*revisionId = 0
+	if resp.Header != nil {
+		*revisionId = C.longlong(resp.Header.Revision)
+	}
+	// C++ owns this single allocation and releases it with free().
+	*outBytes = (*C.char)(C.CBytes(b))
+	*outBytesSize = C.int(len(b))
 	return 0
 }
 

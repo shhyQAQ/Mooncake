@@ -398,4 +398,71 @@ TEST(OpLogBatchRecordCodecTest, RejectsInvalidBase64Payload) {
     EXPECT_NE(std::string::npos, reason.find("base64"));
 }
 
+// Captured from the v1 codec before the single-serialization optimization.
+// This is a wire compatibility fixture, independent of the current encoder.
+const std::string kLegacyBatchRecord =
+    R"WIRE([1,18446744073709551615,18446744073709551613,18446744073709551615,[[1,"tenant","a\u0000b\"\\\n\t\u0000","AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="],[1,"tenant","\u4e2d\ud83c\udf19","AP8="],[3,"tenant","empty",""]],806984590])WIRE";
+
+TEST(OpLogBatchRecordCodecTest, PreservesLegacyWireBytesAtSequenceLimit) {
+    OpLogBatchRecord batch;
+    batch.batch_id = UINT64_MAX;
+    batch.first_seq = UINT64_MAX - 2;
+    batch.last_seq = UINT64_MAX;
+    std::string binary;
+    for (int c = 0; c < 256; ++c) {
+        binary += static_cast<char>(c);
+    }
+    batch.entries = {
+        MakeEntry(batch.first_seq, OpType::PUT_END,
+                  std::string("a\0b\"\\\n\t", 8), binary),
+        MakeEntry(batch.first_seq + 1, OpType::PUT_END,
+                  "\xe4\xb8\xad\xf0\x9f\x8c\x99", std::string("\0\xff", 2)),
+        MakeEntry(batch.last_seq, OpType::REMOVE, "empty", ""),
+    };
+
+    EXPECT_EQ(kLegacyBatchRecord, EncodeOpLogBatchRecord(batch));
+    OpLogBatchRecord decoded;
+    std::string reason;
+    ASSERT_TRUE(DecodeOpLogBatchRecord(kLegacyBatchRecord, &decoded, &reason))
+        << reason;
+    EXPECT_EQ(batch.batch_id, decoded.batch_id);
+    EXPECT_EQ(batch.first_seq, decoded.first_seq);
+    EXPECT_EQ(batch.last_seq, decoded.last_seq);
+    ASSERT_EQ(batch.entries.size(), decoded.entries.size());
+    for (size_t i = 0; i < batch.entries.size(); ++i) {
+        EXPECT_EQ(batch.entries[i].sequence_id, decoded.entries[i].sequence_id);
+        EXPECT_EQ(batch.entries[i].object_key, decoded.entries[i].object_key);
+        EXPECT_EQ(batch.entries[i].payload, decoded.entries[i].payload);
+        EXPECT_EQ(batch.entries[i].op_type, decoded.entries[i].op_type);
+        EXPECT_EQ(batch.entries[i].tenant_id, decoded.entries[i].tenant_id);
+    }
+}
+
+TEST(OpLogBatchRecordCodecTest, AcceptsReformattedLegacyRecord) {
+    const auto root = ParseJson(kLegacyBatchRecord);
+    Json::StreamWriterBuilder builder;
+    builder["indentation"] = "  ";
+    const auto formatted = Json::writeString(builder, root);
+    ASSERT_NE(kLegacyBatchRecord, formatted);
+
+    OpLogBatchRecord decoded;
+    std::string reason;
+    ASSERT_TRUE(DecodeOpLogBatchRecord(formatted, &decoded, &reason)) << reason;
+    EXPECT_EQ(kLegacyBatchRecord, EncodeOpLogBatchRecord(decoded));
+}
+
+TEST(OpLogBatchRecordCodecTest, RejectsCorruptEntryWithoutChangingOutput) {
+    auto root = ParseJson(kLegacyBatchRecord);
+    root[4][1][2] = "corrupted-key";
+    auto output = MakeBatch(9, {MakeEntry(7, OpType::REMOVE, "sentinel", "")});
+    std::string reason;
+    EXPECT_FALSE(DecodeOpLogBatchRecord(WriteJson(root), &output, &reason));
+    EXPECT_NE(std::string::npos, reason.find("checksum"));
+    EXPECT_EQ(9u, output.batch_id);
+    EXPECT_EQ(7u, output.first_seq);
+    EXPECT_EQ(7u, output.last_seq);
+    ASSERT_EQ(1u, output.entries.size());
+    EXPECT_EQ("sentinel", output.entries[0].object_key);
+}
+
 }  // namespace mooncake::test

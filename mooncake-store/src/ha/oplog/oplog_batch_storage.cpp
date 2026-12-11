@@ -74,8 +74,11 @@ bool IsAmbiguousTxnError(ErrorCode error) {
 }  // namespace
 
 OpLogBatchStorage::OpLogBatchStorage(std::string cluster_id,
-                                     HaKvBackend& backend)
-    : cluster_id_(std::move(cluster_id)), backend_(backend) {
+                                     HaKvBackend& backend,
+                                     OpLogBatchEncoding encoding)
+    : cluster_id_(std::move(cluster_id)),
+      backend_(backend),
+      encoding_(encoding) {
     cluster_id_valid_ =
         NormalizeAndValidateClusterId(cluster_id_) && !cluster_id_.empty();
 }
@@ -372,7 +375,11 @@ ErrorCode OpLogBatchStorage::WriteBatchAndAdvancePrefixImpl(
 #ifdef MOONCAKE_ENABLE_OPLOG_PERF_METRICS
     const auto encode_started_at = std::chrono::steady_clock::now();
 #endif
-    const std::string encoded_batch = EncodeOpLogBatchRecord(batch);
+    std::string encoded_batch;
+    if (!EncodeOpLogBatchRecord(batch, encoding_, &encoded_batch, &reason)) {
+        LOG(ERROR) << "Failed to encode OpLog batch: " << reason;
+        return ErrorCode::INVALID_PARAMS;
+    }
 #ifdef MOONCAKE_ENABLE_OPLOG_PERF_METRICS
     HAMetricManager::instance().observe_batch_record_encode_latency_us(
         std::chrono::duration_cast<std::chrono::microseconds>(
@@ -394,7 +401,7 @@ ErrorCode OpLogBatchStorage::WriteBatchAndAdvancePrefixImpl(
          .kind = KvCompareKind::kValueEquals,
          .expected_value = EncodeDurablePrefix(expected_prefix)});
     txn.puts.push_back({.key = BuildBatchRecordKey(cluster_id_, batch.batch_id),
-                        .value = encoded_batch});
+                        .value = std::move(encoded_batch)});
     txn.puts.push_back({.key = durable_key,
                         .value = EncodeDurablePrefix({
                             .batch_id = batch.batch_id,

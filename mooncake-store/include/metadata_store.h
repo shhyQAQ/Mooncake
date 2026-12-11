@@ -123,6 +123,23 @@ struct MetadataPayload {
              hard_pinned, session_id, object_checksum, residency_affinity_id,
              kv_cache_kind);
 
+    // Absent compatible fields already restore to these defaults. Preserve
+    // checksum presence: a present zero is different from an unknown checksum.
+    std::string SerializeForOpLog() && {
+        if (group_id && group_id->empty()) group_id.reset();
+        if (session_id && session_id->empty()) session_id.reset();
+        if (residency_affinity_id && residency_affinity_id->empty()) {
+            residency_affinity_id.reset();
+        }
+        if (data_type && *data_type == ObjectDataType::UNKNOWN)
+            data_type.reset();
+        if (hard_pinned && !*hard_pinned) hard_pinned.reset();
+        if (kv_cache_kind && *kv_cache_kind == KVCacheKind::UNSPECIFIED) {
+            kv_cache_kind.reset();
+        }
+        return struct_pack::serialize<std::string>(*this);
+    }
+
     // Convert to StandbyObjectMetadata
     StandbyObjectMetadata ToStandbyMetadata() const {
         StandbyObjectMetadata meta;

@@ -210,6 +210,18 @@ class EtcdHelper {
         const size_t end_key_size, size_t limit, std::string& json,
         EtcdRevisionId& revision_id, bool serializable = false);
 
+    struct RangeKeyValue {
+        std::string key;
+        std::string value;
+    };
+    // Binary-safe sorted range read. Outputs are unchanged on failure.
+    // The C bridge transfers lengths and raw bytes without JSON or Base64.
+    static ErrorCode GetRange(std::string_view begin_key,
+                              std::string_view end_key, size_t limit,
+                              std::vector<RangeKeyValue>& kvs,
+                              EtcdRevisionId& revision_id,
+                              bool serializable = false);
+
     /*
      * @brief Get the first key with a given prefix (sorted by key).
      * @param prefix: The prefix to search for.
