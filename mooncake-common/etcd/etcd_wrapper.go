@@ -1275,30 +1275,33 @@ func marshalStoreRange(resp *clientv3.GetResponse) ([]byte, error) {
 	return out, nil
 }
 
-//export EtcdStoreGetRangeAsBytesWrapper
-func EtcdStoreGetRangeAsBytesWrapper(startKey *C.char, startKeySize C.int, endKey *C.char, endKeySize C.int, limit C.int, serializable C.int, outBytes **C.char, outBytesSize *C.int, revisionId *C.longlong, errMsg **C.char) int {
+func getStoreRange(startKey, endKey string, limit int64, serializable bool) (*clientv3.GetResponse, error) {
 	cli := getStoreClient()
 	if cli == nil {
-		*errMsg = C.CString("etcd client not initialized")
-		return -1
-	}
-	if startKeySize < 0 || endKeySize < 0 || limit < 0 {
-		*errMsg = C.CString("invalid etcd range bounds")
-		return -1
+		return nil, errors.New("etcd client not initialized")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	opts := []clientv3.OpOption{
-		clientv3.WithRange(C.GoStringN(endKey, endKeySize)),
+		clientv3.WithRange(endKey),
 		clientv3.WithSort(clientv3.SortByKey, clientv3.SortAscend),
 	}
 	if limit > 0 {
-		opts = append(opts, clientv3.WithLimit(int64(limit)))
+		opts = append(opts, clientv3.WithLimit(limit))
 	}
-	if serializable != 0 {
+	if serializable {
 		opts = append(opts, clientv3.WithSerializable())
 	}
-	resp, err := cli.Get(ctx, C.GoStringN(startKey, startKeySize), opts...)
+	return cli.Get(ctx, startKey, opts...)
+}
+
+//export EtcdStoreGetRangeAsBytesWrapper
+func EtcdStoreGetRangeAsBytesWrapper(startKey *C.char, startKeySize C.int, endKey *C.char, endKeySize C.int, limit C.int, serializable C.int, outBytes **C.char, outBytesSize *C.int, revisionId *C.longlong, errMsg **C.char) int {
+	if startKeySize < 0 || endKeySize < 0 || limit < 0 {
+		*errMsg = C.CString("invalid etcd range bounds")
+		return -1
+	}
+	resp, err := getStoreRange(C.GoStringN(startKey, startKeySize), C.GoStringN(endKey, endKeySize), int64(limit), serializable != 0)
 	if err != nil {
 		*errMsg = C.CString(err.Error())
 		return -1
@@ -1320,28 +1323,7 @@ func EtcdStoreGetRangeAsBytesWrapper(startKey *C.char, startKeySize C.int, endKe
 
 //export EtcdStoreGetRangeAsJsonWrapper
 func EtcdStoreGetRangeAsJsonWrapper(startKey *C.char, startKeySize C.int, endKey *C.char, endKeySize C.int, limit C.int, serializable C.int, outJson **C.char, outJsonSize *C.int, revisionId *C.longlong, errMsg **C.char) int {
-	cli := getStoreClient()
-	if cli == nil {
-		*errMsg = C.CString("etcd client not initialized")
-		return -1
-	}
-	start := C.GoStringN(startKey, startKeySize)
-	end := C.GoStringN(endKey, endKeySize)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	opts := []clientv3.OpOption{
-		clientv3.WithRange(end),
-		clientv3.WithSort(clientv3.SortByKey, clientv3.SortAscend),
-	}
-	if limit > 0 {
-		opts = append(opts, clientv3.WithLimit(int64(limit)))
-	}
-	if serializable != 0 {
-		opts = append(opts, clientv3.WithSerializable())
-	}
-	resp, err := cli.Get(ctx, start, opts...)
+	resp, err := getStoreRange(C.GoStringN(startKey, startKeySize), C.GoStringN(endKey, endKeySize), int64(limit), serializable != 0)
 	if err != nil {
 		*errMsg = C.CString(err.Error())
 		return -1
